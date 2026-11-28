@@ -28,6 +28,8 @@ example の README と `src/panel.rs` を確認すること。`examples/anim-sho
 | Button B | GP15 | GND へ短絡、内部プルアップ |
 
 - パネルは 240×240 RGB565、ST7789（既定）または ILI9341。
+- 240×240 モジュールは 240×320 の GRAM の一部だけを使うことが多く、画像が
+  ずれて見える場合は panel::OFFSET_X / OFFSET_Y（例: (0, 80)）を設定する。
   ILI9341 にする場合は `examples/pico-tft/src/panel.rs` のモデルと `Panel` 型を
   `ILI9341Rgb565` に差し替える。
 - 3.3 V ロジック。5 V トレラントでないモジュールはレベルシフトすること。
