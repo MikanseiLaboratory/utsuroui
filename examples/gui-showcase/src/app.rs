@@ -80,6 +80,8 @@ pub struct GuiApp {
     toast: Toast,
     toast_state: ToastState,
     focus: u8,
+    /// Input that arrived during a slide, replayed when it ends.
+    pending: Option<Event>,
 }
 
 impl Default for GuiApp {
@@ -111,6 +113,7 @@ impl GuiApp {
             toast: Toast::plain(28),
             toast_state: ToastState::default(),
             focus: 0,
+            pending: None,
         };
         // Widgets normally get their bounds from a layout pass; arrange the ones
         // that are not re-arranged every frame.
@@ -299,9 +302,68 @@ impl GuiApp {
 impl App for GuiApp {
     fn event(&mut self, event: &Event, now_us: u64, dirty: &mut DirtyList) {
         if self.slide.active {
+            // Keep the last press: dropping it makes the panel feel dead while
+            // a transition runs.
+            self.pending = Some(*event);
             return;
         }
+        self.handle(event, now_us, dirty);
+    }
 
+    fn tick(&mut self, now_us: u64, dirty: &mut DirtyList) -> bool {
+        let mut animating = false;
+
+        if self.slide.active {
+            if now_us.saturating_sub(self.slide.start_us) >= SLIDE_US {
+                self.slide.active = false;
+                if let Some(event) = self.pending.take() {
+                    self.handle(&event, now_us, dirty);
+                }
+            }
+            dirty.mark_full();
+            animating = true;
+        }
+
+        // Only the visible screen animates.
+        if !self.slide.active {
+            let mut state = self.highlight_state;
+            if self.highlight.tick(&mut state, now_us, dirty) {
+                self.highlight_state = state;
+                animating = true;
+            }
+            if self.screen == Screen::Controls {
+                for index in 0..2 {
+                    let mut state = self.toggle_states[index];
+                    if self.toggles[index].tick(&mut state, now_us, dirty) {
+                        self.toggle_states[index] = state;
+                        animating = true;
+                    }
+                }
+                let mut state = self.slider_state;
+                if self.slider.tick(&mut state, now_us, dirty) {
+                    // The readout follows the same animation.
+                    dirty.add(READOUT);
+                    self.slider_state = state;
+                    animating = true;
+                }
+            }
+        }
+
+        if self.toast.tick(&mut self.toast_state, now_us, dirty) {
+            animating = true;
+        }
+
+        animating
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, now_us: u64) {
+        self.paint_chrome(cx, now_us);
+    }
+}
+
+impl GuiApp {
+    /// Applies one input event to the visible screen.
+    fn handle(&mut self, event: &Event, now_us: u64, dirty: &mut DirtyList) {
         match (self.screen, event) {
             (Screen::Home, Event::Next) => {
                 let next = (self.highlight_state.index + 1) % ROWS;
@@ -381,52 +443,5 @@ impl App for GuiApp {
             },
             _ => {}
         }
-    }
-
-    fn tick(&mut self, now_us: u64, dirty: &mut DirtyList) -> bool {
-        let mut animating = false;
-
-        if self.slide.active {
-            if now_us.saturating_sub(self.slide.start_us) >= SLIDE_US {
-                self.slide.active = false;
-            }
-            dirty.mark_full();
-            animating = true;
-        }
-
-        // Only the visible screen animates.
-        if !self.slide.active {
-            let mut state = self.highlight_state;
-            if self.highlight.tick(&mut state, now_us, dirty) {
-                self.highlight_state = state;
-                animating = true;
-            }
-            if self.screen == Screen::Controls {
-                for index in 0..2 {
-                    let mut state = self.toggle_states[index];
-                    if self.toggles[index].tick(&mut state, now_us, dirty) {
-                        self.toggle_states[index] = state;
-                        animating = true;
-                    }
-                }
-                let mut state = self.slider_state;
-                if self.slider.tick(&mut state, now_us, dirty) {
-                    // The readout follows the same animation.
-                    dirty.add(READOUT);
-                    self.slider_state = state;
-                    animating = true;
-                }
-            }
-        }
-
-        if self.toast.tick(&mut self.toast_state, now_us, dirty) {
-            animating = true;
-        }
-
-        animating
-    }
-
-    fn paint(&self, cx: &mut PaintCx<'_>, now_us: u64) {
-        self.paint_chrome(cx, now_us);
     }
 }

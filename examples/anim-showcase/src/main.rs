@@ -87,12 +87,15 @@ async fn run_ui<S: BandSink>(app: &mut scenes::Showcase, sink: &mut S) {
 
     let cfg = UiConfig::new(RenderCfg::new(utsuroui::SCREEN, BAND_H), FRAME_BUDGET_US);
 
-    if let Err(error) =
-        utsuroui::embassy_task::ui_task(app, sink, buffers, &mut events, &mut latency, cfg).await
-    {
-        info!("display write failed: {:?}", defmt::Debug2Format(&error));
-    }
+    // A display write must not end the UI: a transient bus error would
+    // otherwise leave a frozen frame with dead input. Retry after a pause.
     loop {
-        cortex_m::asm::wfi();
+        if let Err(error) =
+            utsuroui::embassy_task::ui_task(app, sink, buffers, &mut events, &mut latency, cfg)
+                .await
+        {
+            info!("display write failed: {:?}", defmt::Debug2Format(&error));
+            embassy_time::Timer::after(embassy_time::Duration::from_millis(50)).await;
+        }
     }
 }

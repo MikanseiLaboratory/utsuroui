@@ -30,6 +30,14 @@ pub const WIDTH: u16 = 240;
 /// Panel height in pixels.
 pub const HEIGHT: u16 = 240;
 
+/// Visible-window offset inside the controller's GRAM.
+///
+/// A 240x240 module usually keeps the 240x320 frame buffer and places its
+/// window at one corner; set `(0, 80)` or `(80, 0)` if the image is shifted.
+pub const OFFSET_X: u16 = 0;
+/// See [`OFFSET_X`].
+pub const OFFSET_Y: u16 = 0;
+
 /// Requested SPI clock: `clk_peri` / 2 = 62.5 MHz on a 125 MHz RP2040.
 ///
 /// Drop to 50 MHz (31.25 MHz actual) if the panel shows noise or shifted
@@ -86,6 +94,7 @@ where
 
     lcd_async::Builder::new(ST7789, SpiInterface::new(device, dc))
         .display_size(WIDTH, HEIGHT)
+        .display_offset(OFFSET_X, OFFSET_Y)
         .color_order(COLOR_ORDER)
         .invert_colors(INVERT)
         .orientation(ORIENTATION)
