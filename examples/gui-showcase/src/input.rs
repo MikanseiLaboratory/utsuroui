@@ -35,6 +35,9 @@ pub async fn task(
     let mut prev = Debouncer::new(cfg);
     let mut input1 = Debouncer::new(cfg);
     let mut back = Debouncer::new(cfg);
+    // INPUT 1 reports a short press on release and a long press once it is
+    // held, so one key can increase and decrease a value.
+    let mut input1_long = false;
 
     loop {
         let now = Instant::now().as_micros();
@@ -51,13 +54,20 @@ pub async fn task(
         }
         if let Some(edge) = input1.update(input1_pin.is_low(), now) {
             match edge {
-                Edge::Pressed => {
-                    events.try_send(Event::Select).ok();
-                }
+                Edge::Pressed => input1_long = false,
                 Edge::LongPress => {
-                    events.try_send(Event::LongPress).ok();
+                    // Emit once per hold, and swallow the release press.
+                    if !input1_long {
+                        input1_long = true;
+                        events.try_send(Event::LongPress).ok();
+                    }
                 }
-                _ => {}
+                Edge::Released => {
+                    if !input1_long {
+                        events.try_send(Event::Select).ok();
+                    }
+                }
+                Edge::Repeat => {}
             }
         }
         if let Some(edge) = back.update(back_pin.is_low(), now) {

@@ -52,6 +52,17 @@ fn every_interaction_quiesces() {
         &[Event::Next, Event::Next, Event::Next, Event::Next], // wrap around
         &[Event::Select],
         &[Event::Next, Event::Select],
+        &[Event::Select, Event::Select],
+        &[Event::Back, Event::Next, Event::Next, Event::Select],
+        &[
+            Event::Select,
+            Event::Back,
+            Event::Next,
+            Event::Next,
+            Event::Next,
+            Event::Select,
+        ],
+        &[Event::Select, Event::Back],
         &[Event::Next, Event::Next],
         &[Event::LongPress],
         &[Event::Back],

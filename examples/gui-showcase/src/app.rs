@@ -9,8 +9,9 @@
 //! while the knob moves, and the slider repaints its track while the fill
 //! catches up. When nothing moves, no SPI traffic happens at all.
 
-use utsuroui::anim::{Easing, ease};
+use utsuroui::anim::{Easing, Tween, ease};
 use utsuroui::app::App;
+use utsuroui::color::{BLACK, Rgb565, WHITE, YELLOW};
 use utsuroui::dirty::DirtyList;
 use utsuroui::event::Event;
 use utsuroui::geom::{Point, Rect};
@@ -27,8 +28,8 @@ const ROWS: u8 = 4;
 /// Card titles and subtitles.
 const ITEMS: [(&str, &str); 4] = [
     ("Controls", "switches and a slider"),
-    ("Network", "status and address"),
-    ("Display", "brightness, inversion"),
+    ("Network", "link status and signal"),
+    ("Display", "test pattern, inversion"),
     ("About", "version and license"),
 ];
 
@@ -39,14 +40,38 @@ const SLIDER_ROW: Rect = Rect::new(MARGIN, 148, CONTENT_W, 40);
 const READOUT: Rect = Rect::new(MARGIN, 188, CONTENT_W, 20);
 const TOAST_ROW: Rect = Rect::new(MARGIN, 208, CONTENT_W, 26);
 const SLIDE_US: u64 = 180_000;
+/// Area the network signal bars occupy.
+const NET_BARS: Rect = Rect::new(16, 88, CONTENT_W, 72);
+/// Status line under the signal bars.
+const NET_STATUS: Rect = Rect::new(MARGIN, 190, CONTENT_W, 10);
+/// State line under the colour bars.
+const DISPLAY_STATE: Rect = Rect::new(MARGIN, 166, CONTENT_W, 12);
+/// Area the display colour bars occupy.
+const COLOR_BARS: Rect = Rect::new(0, 44, W, 96);
+/// Primaries used by the panel test pattern.
+const RED: Rgb565 = Rgb565::new(31, 0, 0);
+/// See [`RED`].
+const GREEN: Rgb565 = Rgb565::new(0, 63, 0);
+/// See [`RED`].
+const BLUE: Rgb565 = Rgb565::new(0, 0, 31);
+/// See [`RED`].
+const CYAN: Rgb565 = Rgb565::new(0, 63, 31);
+/// See [`RED`].
+const MAGENTA: Rgb565 = Rgb565::new(31, 0, 31);
 
-/// The two screens.
+/// The screens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     /// Card list.
     Home,
     /// Switches and a slider.
     Controls,
+    /// Link status and signal strength.
+    Network,
+    /// Panel test pattern.
+    Display,
+    /// Version and license.
+    About,
 }
 
 impl Screen {
@@ -54,7 +79,61 @@ impl Screen {
         match self {
             Self::Home => "Home",
             Self::Controls => "Controls",
+            Self::Network => "Network",
+            Self::Display => "Display",
+            Self::About => "About",
         }
+    }
+
+    const fn index(self) -> u8 {
+        match self {
+            Self::Home => 0,
+            Self::Controls => 1,
+            Self::Network => 2,
+            Self::Display => 3,
+            Self::About => 4,
+        }
+    }
+}
+
+/// Link screen state: five bars that ease towards a level after a scan.
+struct NetworkView {
+    levels: [Tween; 5],
+    shown: [u8; 5],
+    scans: u32,
+}
+
+impl NetworkView {
+    const fn new() -> Self {
+        Self {
+            levels: [Tween::settled(0); 5],
+            shown: [0; 5],
+            scans: 0,
+        }
+    }
+
+    fn rescan(&mut self, now_us: u64) {
+        self.scans = self.scans.wrapping_add(1);
+        let seed = self.scans.wrapping_mul(2_654_435_761);
+        for (index, level) in self.levels.iter_mut().enumerate() {
+            let value = ((seed >> (index * 3)) % 5) as i32;
+            level.retarget(now_us, value, 260_000);
+        }
+    }
+
+    fn tick(&mut self, now_us: u64, dirty: &mut DirtyList) -> bool {
+        let mut running = false;
+        for (index, level) in self.levels.iter_mut().enumerate() {
+            if level.poll(now_us) {
+                running = true;
+            }
+            let value = level.value_at(now_us).clamp(0, 4) as u8;
+            if value != self.shown[index] {
+                self.shown[index] = value;
+                dirty.add(NET_BARS);
+            }
+        }
+        running
     }
 }
 
@@ -82,6 +161,8 @@ pub struct GuiApp {
     focus: u8,
     /// Input that arrived during a slide, replayed when it ends.
     pending: Option<Event>,
+    network: NetworkView,
+    display_inverted: bool,
 }
 
 impl Default for GuiApp {
@@ -114,6 +195,8 @@ impl GuiApp {
             toast_state: ToastState::default(),
             focus: 0,
             pending: None,
+            network: NetworkView::new(),
+            display_inverted: false,
         };
         // Widgets normally get their bounds from a layout pass; arrange the ones
         // that are not re-arranged every frame.
@@ -162,21 +245,19 @@ impl GuiApp {
             TextStyle::Large,
             TEXT,
         );
-        let dots = Rect::new(shifted(Rect::new(W as i16 - 44, 14, 0, 0)).x, 14, 36, 8);
-        for dot in 0..2u8 {
-            let x = dots.x + dot as i16 * 16;
-            let color = if (dot == 0) == (screen == Screen::Home) {
-                ACCENT
-            } else {
-                MUTED
-            };
-            cx.fill_rect(Rect::new(x, dots.y, 10, 4), color);
+        let dot_x = shifted(Rect::new(W as i16 - 56, 0, 0, 0)).x;
+        for dot in 0..5u8 {
+            let color = if dot == screen.index() { ACCENT } else { MUTED };
+            cx.fill_rect(Rect::new(dot_x + dot as i16 * 12, 14, 8, 4), color);
         }
         cx.hline(HEADER_H as i16 - 1, 0, W as i16 - 1, MUTED);
 
         match screen {
             Screen::Home => self.paint_home(cx, dx, now_us),
             Screen::Controls => self.paint_controls(cx, dx, now_us),
+            Screen::Network => self.paint_network(cx, dx),
+            Screen::Display => self.paint_display(cx, dx),
+            Screen::About => self.paint_about(cx, dx),
         }
 
         // Footer hint. It is always drawn: the toast paints over it, and its
@@ -185,9 +266,19 @@ impl GuiApp {
         if dx == 0 {
             let hint = match screen {
                 Screen::Home => "MENU/PREV move  INPUT1 open",
-                Screen::Controls => "MENU/PREV move  INPUT1 change",
+                Screen::Controls => "INPUT1 change  hold: lower",
+                Screen::Network => "INPUT1 rescan",
+                Screen::Display => "INPUT1 invert",
+                Screen::About => "",
             };
-            cx.text(hint, Point::new(MARGIN, FOOTER_Y), TextStyle::Small, MUTED);
+            if !hint.is_empty() {
+                cx.text(
+                    hint,
+                    Point::new(MARGIN + dx, FOOTER_Y),
+                    TextStyle::Small,
+                    MUTED,
+                );
+            }
         }
     }
 
@@ -285,6 +376,89 @@ impl GuiApp {
         );
     }
 
+    fn paint_network(&self, cx: &mut PaintCx<'_>, dx: i16) {
+        let x = MARGIN + dx;
+        cx.text("Status", Point::new(x, 48), TextStyle::Small, MUTED);
+        cx.text("no adapter", Point::new(x, 60), TextStyle::Medium, TEXT);
+
+        let area = NET_BARS.translate(dx, 0);
+        cx.stroke_rect(area, MUTED);
+        for (index, level) in self.network.shown.iter().enumerate() {
+            let height = 8 + *level as u16 * 12;
+            let bar = Rect::new(
+                area.x + 8 + index as i16 * 38,
+                area.y + area.h as i16 - height as i16 - 6,
+                28,
+                height,
+            );
+            let colour = if *level == 0 { MUTED } else { ACCENT };
+            cx.fill_rect(bar, colour);
+        }
+
+        let state = if self.network.scans == 0 {
+            "INPUT1 rescan"
+        } else {
+            "no link after scan"
+        };
+        cx.text(state, Point::new(x, 190), TextStyle::Small, MUTED);
+    }
+
+    fn paint_display(&self, cx: &mut PaintCx<'_>, dx: i16) {
+        let area = COLOR_BARS.translate(dx, 0);
+        let palette = if self.display_inverted {
+            [BLACK, BLUE, RED, MAGENTA, GREEN, CYAN, YELLOW, WHITE]
+        } else {
+            [WHITE, YELLOW, CYAN, GREEN, MAGENTA, RED, BLUE, BLACK]
+        };
+        let bar_w = W / 8;
+        for (index, colour) in palette.iter().enumerate() {
+            cx.fill_rect(
+                Rect::new(area.x + index as i16 * bar_w as i16, area.y, bar_w, area.h),
+                *colour,
+            );
+        }
+
+        let x = MARGIN + dx;
+        cx.text("240x240 RGB565", Point::new(x, 152), TextStyle::Small, TEXT);
+        cx.text(
+            if self.display_inverted {
+                "inverted"
+            } else {
+                "normal"
+            },
+            Point::new(x, 168),
+            TextStyle::Small,
+            MUTED,
+        );
+    }
+
+    fn paint_about(&self, cx: &mut PaintCx<'_>, dx: i16) {
+        let x = MARGIN + dx;
+        cx.text("utsuroui", Point::new(x, 52), TextStyle::Large, ACCENT);
+        cx.text("0.1.0", Point::new(x, 78), TextStyle::Small, MUTED);
+        for (index, line) in [
+            "dirty-rect embedded GUI",
+            "embedded-graphics + Embassy",
+            "MIT OR Apache-2.0",
+        ]
+        .iter()
+        .enumerate()
+        {
+            cx.text(
+                line,
+                Point::new(x, 102 + index as i16 * 16),
+                TextStyle::Small,
+                TEXT,
+            );
+        }
+        cx.text(
+            "MikanseiLaboratory",
+            Point::new(x, 170),
+            TextStyle::Small,
+            MUTED,
+        );
+    }
+
     fn paint_chrome(&self, cx: &mut PaintCx<'_>, now_us: u64) {
         cx.fill_rect(SCREEN, BG);
         match self.slide_dx(now_us) {
@@ -326,6 +500,9 @@ impl App for GuiApp {
 
         // Only the visible screen animates.
         if !self.slide.active {
+            if self.screen == Screen::Network && self.network.tick(now_us, dirty) {
+                animating = true;
+            }
             let mut state = self.highlight_state;
             if self.highlight.tick(&mut state, now_us, dirty) {
                 self.highlight_state = state;
@@ -382,11 +559,13 @@ impl GuiApp {
                 dirty.add(LIST);
             }
             (Screen::Home, Event::Select) => {
-                if self.highlight_state.index == 0 {
-                    self.go(Screen::Controls, now_us, dirty);
-                } else {
-                    self.announce("Not wired yet", now_us, dirty);
-                }
+                let target = match self.highlight_state.index {
+                    0 => Screen::Controls,
+                    1 => Screen::Network,
+                    2 => Screen::Display,
+                    _ => Screen::About,
+                };
+                self.go(target, now_us, dirty);
             }
 
             (Screen::Controls, Event::Next | Event::Previous) => {
@@ -437,9 +616,30 @@ impl GuiApp {
                 }
             }
 
+            (Screen::Network, Event::Select) => {
+                self.network.rescan(now_us);
+                dirty.add(NET_BARS);
+                dirty.add(NET_STATUS);
+                self.announce("Scanning", now_us, dirty);
+            }
+            (Screen::Display, Event::Select) => {
+                self.display_inverted = !self.display_inverted;
+                dirty.add(COLOR_BARS);
+                dirty.add(DISPLAY_STATE);
+                let text = if self.display_inverted {
+                    "Inverted"
+                } else {
+                    "Normal colours"
+                };
+                self.announce(text, now_us, dirty);
+            }
+            (Screen::About, Event::Select) => {
+                self.announce("MIT OR Apache-2.0", now_us, dirty);
+            }
+
             (_, Event::Back) => match self.screen {
-                Screen::Controls => self.go(Screen::Home, now_us, dirty),
                 Screen::Home => self.announce("Already home", now_us, dirty),
+                _ => self.go(Screen::Home, now_us, dirty),
             },
             _ => {}
         }

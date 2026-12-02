@@ -103,3 +103,41 @@ fn toggling_and_sliding_converges() {
         60,
     );
 }
+
+#[test]
+fn secondary_screens_converge() {
+    check(
+        "network",
+        &[
+            (16_000, Event::Next),
+            (16_000, Event::Select),
+            (400_000, Event::Select),
+        ],
+        60,
+    );
+    check(
+        "display",
+        &[
+            (16_000, Event::Next),
+            (16_000, Event::Next),
+            (16_000, Event::Select),
+            (400_000, Event::Select),
+        ],
+        60,
+    );
+    check(
+        "about",
+        &[
+            (16_000, Event::Next),
+            (16_000, Event::Next),
+            (16_000, Event::Next),
+            (16_000, Event::Select),
+        ],
+        60,
+    );
+    check(
+        "back home",
+        &[(16_000, Event::Select), (400_000, Event::Back)],
+        60,
+    );
+}

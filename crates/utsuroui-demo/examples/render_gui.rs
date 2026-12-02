@@ -115,5 +115,37 @@ fn main() {
         }),
     );
 
+    // 5. Network: open the second card, then rescan.
+    let mut app = app::GuiApp::new();
+    let mut dirty = Dirty::new(utsuroui_demo::style::SCREEN);
+    app.event(&Event::Next, 0, &mut dirty);
+    app.event(&Event::Select, 0, &mut dirty);
+    app.tick(200_000, &mut Dirty::new(utsuroui_demo::style::SCREEN));
+    let mut dirty = Dirty::new(utsuroui_demo::style::SCREEN);
+    app.event(&Event::Select, 200_000, &mut dirty);
+    app.tick(600_000, &mut Dirty::new(utsuroui_demo::style::SCREEN));
+    render_full(&app, 600_000, &mut frame);
+    write_png(&out.join("network.png"), &frame_to_rgb(&frame));
+
+    // 6. Display: the panel test pattern.
+    let mut app = app::GuiApp::new();
+    let mut dirty = Dirty::new(utsuroui_demo::style::SCREEN);
+    app.event(&Event::Next, 0, &mut dirty);
+    app.event(&Event::Next, 0, &mut dirty);
+    app.event(&Event::Select, 0, &mut dirty);
+    app.tick(200_000, &mut Dirty::new(utsuroui_demo::style::SCREEN));
+    render_full(&app, 260_000, &mut frame);
+    write_png(&out.join("display.png"), &frame_to_rgb(&frame));
+
+    // 7. About.
+    let mut app = app::GuiApp::new();
+    let mut dirty = Dirty::new(utsuroui_demo::style::SCREEN);
+    for _ in 0..3 {
+        app.event(&Event::Next, 0, &mut dirty);
+    }
+    app.event(&Event::Select, 0, &mut dirty);
+    app.tick(200_000, &mut Dirty::new(utsuroui_demo::style::SCREEN));
+    render_full(&app, 260_000, &mut frame);
+    write_png(&out.join("about.png"), &frame_to_rgb(&frame));
     println!("wrote {}", out.display());
 }

@@ -16,13 +16,18 @@ When nothing moves, no SPI traffic happens.
 - A horizontal screen transition with an eased offset, plus a header that crossfades with it.
 - `BandBuffers` and the pipelined `ui_task`: paint and transfer overlap.
 
+Five screens: **Home** (card list), **Controls** (two switches and a slider),
+**Network** (link status with signal bars that ease to a new level on rescan),
+**Display** (an eight-bar colour test pattern with an invert toggle) and
+**About** (version and license).
+
 ## Keys
 
 | Key | GPIO | Action |
 |---|---|---|
 | MENU | GP8 | next row / next control |
 | PREV | GP9 | previous row / previous control |
-| INPUT 1 | GP1 | open, toggle, or nudge the slider |
+| INPUT 1 | GP1 | open / toggle / increase; **hold to lower** the slider |
 | BACK | GP26 | back to home |
 
 ## Build and flash
