@@ -1,4 +1,4 @@
-//! ST7789 panel on SPI1 (240x320, inverted module).
+//! ST7789 panel on SPI1 (240x240, inverted module).
 //!
 //! | Signal | GPIO |
 //! |---|---|
@@ -24,7 +24,15 @@ use lcd_async::options::{ColorInversion, ColorOrder, Orientation};
 /// Panel width in pixels.
 pub const WIDTH: u16 = 240;
 /// Panel height in pixels.
-pub const HEIGHT: u16 = 320;
+pub const HEIGHT: u16 = 240;
+
+/// Visible-window offset inside the controller's GRAM.
+///
+/// A 240x240 module usually keeps the 240x320 frame buffer and places its
+/// window at one corner; set `(0, 80)` or `(80, 0)` if the image is shifted.
+pub const OFFSET_X: u16 = 0;
+/// See [`OFFSET_X`].
+pub const OFFSET_Y: u16 = 0;
 
 /// Requested SPI clock. The driver rounds this to `clk_peri` / 4 (31.25 MHz).
 pub const SPI_HZ: u32 = 62_500_000;
@@ -79,6 +87,7 @@ where
 
     lcd_async::Builder::new(ST7789, SpiInterface::new(device, dc))
         .display_size(WIDTH, HEIGHT)
+        .display_offset(OFFSET_X, OFFSET_Y)
         .color_order(COLOR_ORDER)
         .invert_colors(INVERT)
         .orientation(ORIENTATION)

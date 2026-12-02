@@ -28,7 +28,15 @@ use lcd_async::options::{ColorOrder, Orientation};
 /// Panel width in pixels.
 pub const WIDTH: u16 = 240;
 /// Panel height in pixels.
-pub const HEIGHT: u16 = 320;
+pub const HEIGHT: u16 = 240;
+
+/// Visible-window offset inside the controller's GRAM.
+///
+/// A 240x240 module usually keeps the 240x320 frame buffer and places its
+/// window at one corner; set `(0, 80)` or `(80, 0)` if the image is shifted.
+pub const OFFSET_X: u16 = 0;
+/// See [`OFFSET_X`].
+pub const OFFSET_Y: u16 = 0;
 
 /// SPI clock. 31.25 MHz is `clk_peri / 4` on the default 125 MHz peripheral
 /// clock. Raise it only after checking the module on real hardware
@@ -82,6 +90,7 @@ where
 
     lcd_async::Builder::new(ST7789, SpiInterface::new(device, dc))
         .display_size(WIDTH, HEIGHT)
+        .display_offset(OFFSET_X, OFFSET_Y)
         .color_order(COLOR_ORDER)
         .orientation(ORIENTATION)
         .reset_pin(rst)
