@@ -26,7 +26,7 @@ use embassy_time::{Duration, Timer};
 use crate::app::App;
 use crate::band::BandBuffers;
 use crate::band::BandSink;
-use crate::dirty::Dirty;
+use crate::dirty::{Dirty, DirtyList};
 use crate::event::Event;
 use crate::flush::{RenderCfg, flush_pipelined};
 
@@ -97,11 +97,12 @@ where
         let animating = app.tick(now_us, &mut dirty);
 
         if dirty.is_empty() && !animating {
-            // Nothing to paint: sleep until input, a new measurement or a
-            // tween deadline wakes us. No SPI traffic while idle.
-            match select(events.receive(), latency.get()).await {
-                Either::First(_) | Either::Second(_) => {}
-            }
+            // Nothing to paint: sleep until input or a new measurement wakes
+            // us. No SPI traffic while idle. The wake-up value must be handled
+            // here: `receive` consumes the event, so dropping it would lose
+            // every press that arrives while the UI is at rest.
+            let woke = select(events.receive(), latency.get()).await;
+            on_wake(app, woke, &mut dirty);
             continue;
         }
 
@@ -149,5 +150,17 @@ where
             // Idle: start a fresh cadence when work appears again.
             next_frame_us = 0;
         }
+    }
+}
+
+/// Applies whatever woke the idle wait to the app.
+///
+/// `select` consumes the event, so it must be passed on here; dropping it would
+/// lose every press that arrives while the UI is at rest.
+fn on_wake<A: App + ?Sized>(app: &mut A, woke: Either<Event, u16>, dirty: &mut DirtyList) {
+    let now_us = embassy_time::Instant::now().as_micros();
+    match woke {
+        Either::First(event) => app.event(&event, now_us, dirty),
+        Either::Second(value) => app.latency(value, now_us, dirty),
     }
 }
