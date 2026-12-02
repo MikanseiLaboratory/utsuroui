@@ -112,3 +112,62 @@ fn float_converges() {
 fn spectrum_converges() {
     check_scene(3, "Spectrum");
 }
+#[test]
+fn resuming_a_pause_continues_the_scene() {
+    use utsuroui::geom::Rect;
+
+    let screen = Rect::new(0, 0, scenes::W, scenes::H);
+    let mut frame = vec![0u8; FRAME_LEN];
+
+    // Reference: 20 frames, 16 ms apart.
+    let mut control = scenes::Showcase::new();
+    let mut dirty = Dirty::new(screen);
+    dirty.mark_full();
+    render(&control, &dirty, 0, &mut frame);
+    dirty.clear();
+    for step in 1..=20u64 {
+        control.tick(step * STEP_US, &mut dirty);
+        dirty.clear();
+    }
+
+    // The same 20 frames, with a two second pause after the tenth.
+    let mut paused = scenes::Showcase::new();
+    let mut dirty = Dirty::new(screen);
+    dirty.mark_full();
+    render(&paused, &dirty, 0, &mut frame);
+    dirty.clear();
+    let pause_at = 10 * STEP_US;
+    let resume_at = pause_at + 2_000_000;
+    for step in 1..=10u64 {
+        paused.tick(step * STEP_US, &mut dirty);
+        dirty.clear();
+    }
+
+    paused.event(&Event::Select, pause_at, &mut dirty);
+    dirty.clear();
+    for extra in 1..=20u64 {
+        paused.tick(pause_at + extra * STEP_US, &mut dirty);
+        assert!(dirty.is_empty(), "a paused scene must not repaint");
+    }
+    paused.event(&Event::Select, resume_at, &mut dirty);
+    dirty.clear();
+    for step in 11..=20u64 {
+        paused.tick(step * STEP_US + 2_000_000, &mut dirty);
+        dirty.clear();
+    }
+
+    let mut expected = vec![0u8; FRAME_LEN];
+    let mut full = Dirty::new(screen);
+    full.mark_full();
+    render(&control, &full, 20 * STEP_US, &mut expected);
+
+    let mut actual = vec![0u8; FRAME_LEN];
+    let mut full = Dirty::new(screen);
+    full.mark_full();
+    render(&paused, &full, 20 * STEP_US + 2_000_000, &mut actual);
+
+    assert_eq!(
+        expected, actual,
+        "resuming must continue where the animation stopped"
+    );
+}

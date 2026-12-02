@@ -531,6 +531,12 @@ pub struct Showcase {
     index: usize,
     scene: Scene,
     paused: bool,
+    /// Time spent paused so far. The scene clock is `now - paused_total_us`,
+    /// so resuming continues where the animation stopped instead of jumping
+    /// ahead by the pause.
+    paused_total_us: u64,
+    /// Absolute time the current pause started.
+    paused_at_us: Option<u64>,
 }
 
 impl Showcase {
@@ -540,14 +546,37 @@ impl Showcase {
             index: 0,
             scene: Scene::new(0),
             paused: false,
+            paused_total_us: 0,
+            paused_at_us: None,
         }
+    }
+
+    /// The time the scene animates against: it does not advance while paused.
+    fn scene_time(&self, now_us: u64) -> u64 {
+        let now = self.paused_at_us.unwrap_or(now_us);
+        now.saturating_sub(self.paused_total_us)
+    }
+
+    fn set_paused(&mut self, paused: bool, now_us: u64) {
+        if paused == self.paused {
+            return;
+        }
+        if paused {
+            self.paused_at_us = Some(now_us);
+        } else if let Some(started) = self.paused_at_us.take() {
+            self.paused_total_us = self.paused_total_us.saturating_add(now_us - started);
+        }
+        self.paused = paused;
     }
 
     fn switch(&mut self, delta: i32, dirty: &mut DirtyList) {
         let count = SCENE_NAMES.len() as i32;
         self.index = ((self.index as i32 + delta).rem_euclid(count)) as usize;
         self.scene = Scene::new(self.index);
+        // A fresh scene starts on a fresh clock.
         self.paused = false;
+        self.paused_at_us = None;
+        self.paused_total_us = 0;
         dirty.mark_full();
     }
 
@@ -603,13 +632,13 @@ impl Showcase {
 }
 
 impl App for Showcase {
-    fn event(&mut self, event: &Event, _now_us: u64, dirty: &mut DirtyList) {
+    fn event(&mut self, event: &Event, now_us: u64, dirty: &mut DirtyList) {
         match event {
             Event::Next => self.switch(1, dirty),
             Event::Previous => self.switch(-1, dirty),
             Event::Back => self.switch(0, dirty),
             Event::Select | Event::LongPress => {
-                self.paused = !self.paused;
+                self.set_paused(!self.paused, now_us);
                 dirty.mark_full();
             }
             Event::Repeat | Event::Encoder(_) | Event::Touch { .. } => {}
@@ -620,12 +649,13 @@ impl App for Showcase {
         if self.paused {
             return false;
         }
-        self.scene.tick(now_us, dirty)
+        let scene_now = self.scene_time(now_us);
+        self.scene.tick(scene_now, dirty)
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, now_us: u64) {
         cx.fill_rect(Rect::new(0, 0, W, H), BLACK);
         self.chrome(cx);
-        self.scene.paint(cx, now_us);
+        self.scene.paint(cx, self.scene_time(now_us));
     }
 }
