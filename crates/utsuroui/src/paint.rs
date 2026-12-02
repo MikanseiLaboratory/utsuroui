@@ -51,13 +51,10 @@ impl PaintCx<'_> {
 
     /// Tightens the clip rectangle (never widens it).
     pub fn set_clip(&mut self, clip: Rect) {
-        if let Some(i) = clip.intersect(self.target.clip) {
-            self.target.clip = i;
-        } else if let Some(i) = clip.intersect(self.target.band) {
-            self.target.clip = i;
-        } else {
-            self.target.clip = Rect::EMPTY;
-        }
+        // Intersect with the current clip, not with the band: otherwise a
+        // nested `with_clip` whose rectangle is disjoint from the outer clip
+        // would silently widen back to the band and paint outside its parent.
+        self.target.clip = clip.intersect(self.target.clip).unwrap_or(Rect::EMPTY);
     }
 
     /// Runs `f` with a tightened clip, restoring the previous clip afterwards.
@@ -374,4 +371,61 @@ impl core::fmt::Debug for PaintCx<'_> {
 /// Helper so callers do not need to import `embedded-graphics` geometry types.
 pub fn eg_point(x: i16, y: i16) -> EgPoint {
     EgPoint::new(x as i32, y as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::BLACK;
+    use crate::geom::Size;
+
+    fn new_cx(buf: &mut [u8], band: Rect) -> PaintCx<'_> {
+        PaintCx::new(buf, band, Size::new(16, 16), band)
+    }
+
+    #[test]
+    fn nested_disjoint_clips_paint_nothing() {
+        let band = Rect::new(0, 0, 16, 16);
+        let mut buf = [0u8; 16 * 16 * 2];
+
+        {
+            let mut cx = new_cx(&mut buf, band);
+            cx.fill_rect(band, BLACK);
+            cx.with_clip(Rect::new(0, 0, 8, 16), |cx| {
+                cx.with_clip(Rect::new(8, 0, 8, 16), |cx| {
+                    cx.fill_rect(Rect::new(0, 0, 16, 16), Rgb565::new(31, 0, 0));
+                });
+            });
+        }
+
+        assert!(
+            buf.iter().all(|&b| b == 0),
+            "a clip disjoint from its parent must stay empty"
+        );
+    }
+
+    #[test]
+    fn nested_clip_tightens_but_still_paints_inside() {
+        let band = Rect::new(0, 0, 16, 16);
+        let mut buf = [0u8; 16 * 16 * 2];
+
+        {
+            let mut cx = new_cx(&mut buf, band);
+            cx.fill_rect(band, BLACK);
+            cx.with_clip(Rect::new(0, 0, 8, 16), |cx| {
+                cx.with_clip(Rect::new(2, 0, 4, 16), |cx| {
+                    cx.fill_rect(Rect::new(0, 0, 16, 16), Rgb565::new(31, 0, 0));
+                });
+            });
+        }
+
+        for y in 0..16 {
+            for x in 0..16 {
+                let i = (y * 16 + x) * 2;
+                let raw = u16::from_be_bytes([buf[i], buf[i + 1]]);
+                let painted = raw != 0;
+                assert_eq!(painted, (2..6).contains(&x), "({x}, {y})");
+            }
+        }
+    }
 }
