@@ -44,12 +44,22 @@ struct BandTarget<'a> {
 /// Created by [`PaintCx::draw_target`]. Pixels are written straight into the
 /// band buffer: there is no one-pixel-at-a-time detour through `fill_rect`.
 pub struct PaintTarget<'a, 'b> {
-    target: &'a mut BandTarget<'b>,
+    cx: &'a mut PaintCx<'b>,
+}
+
+impl<'a, 'b> PaintTarget<'a, 'b> {
+    /// Borrows the underlying painter again.
+    ///
+    /// Useful when a screen has both `embedded-graphics` drawables and
+    /// `PaintCx` fast paths (for example [`PaintCx::draw_mono_text`]).
+    pub fn cx(&mut self) -> &mut PaintCx<'b> {
+        self.cx
+    }
 }
 
 impl OriginDimensions for PaintTarget<'_, '_> {
     fn size(&self) -> EgSize {
-        self.target.size()
+        self.cx.target.size()
     }
 }
 
@@ -61,23 +71,23 @@ impl DrawTarget for PaintTarget<'_, '_> {
     where
         I: IntoIterator<Item = embedded_graphics::Pixel<Rgb565>>,
     {
-        self.target.draw_iter(pixels)
+        self.cx.target.draw_iter(pixels)
     }
 
     fn fill_solid(&mut self, area: &Rectangle, color: Self::Color) -> Result<(), Self::Error> {
-        self.target.fill_solid(area, color)
+        self.cx.target.fill_solid(area, color)
     }
 
     fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
-        self.target.clear(color)
+        self.cx.target.clear(color)
     }
 }
 
 impl core::fmt::Debug for PaintTarget<'_, '_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PaintTarget")
-            .field("band", &self.target.band)
-            .field("clip", &self.target.clip)
+            .field("band", &self.cx.target.band)
+            .field("clip", &self.cx.target.clip)
             .finish()
     }
 }
@@ -137,9 +147,7 @@ impl<'a> PaintCx<'a> {
     /// application reuse `embedded-graphics` widgets or text renderers without
     /// implementing its own `DrawTarget` adapter.
     pub fn draw_target(&mut self) -> PaintTarget<'_, 'a> {
-        PaintTarget {
-            target: &mut self.target,
-        }
+        PaintTarget { cx: self }
     }
 
     /// Tightens the clip rectangle (never widens it).
@@ -553,6 +561,9 @@ mod helper_tests {
         {
             let mut target = cx.draw_target();
             assert_eq!(target.size(), EgSize::new(8, 4));
+            // The target can hand the painter back for PaintCx fast paths.
+            assert!(target.cx().intersects(Rect::new(1, 1, 1, 1)));
+            assert!(!target.cx().intersects(Rect::new(0, 0, 1, 1)));
             let area = Rectangle::new(EgPoint::new(0, 0), EgSize::new(8, 4));
             area.into_styled(PrimitiveStyle::with_fill(YELLOW))
                 .draw(&mut target)
