@@ -7,7 +7,7 @@
 
 use crate::app::App;
 use crate::band::{BandBuffers, BandSink, blend_band};
-use crate::color::BLACK;
+use crate::color::{BLACK, Rgb565};
 use crate::dirty::DirtyList;
 use crate::geom::{Rect, Size};
 use crate::paint::PaintCx;
@@ -19,12 +19,30 @@ pub struct RenderCfg {
     pub screen: Rect,
     /// Rows painted and sent per band (16 by default).
     pub band_h: u16,
+    /// Colour every band is cleared to before `App::paint` runs.
+    ///
+    /// `None` (the default) leaves the band buffer untouched, so a painter that
+    /// covers its own background produces exactly the same bytes as before.
+    /// Setting a colour guarantees that areas the painter forgets to cover are
+    /// filled instead of keeping stale pixels from a previous frame.
+    pub clear_color: Option<Rgb565>,
 }
 
 impl RenderCfg {
-    /// Creates a configuration.
+    /// Creates a configuration. `clear_color` defaults to `None`.
     pub const fn new(screen: Rect, band_h: u16) -> Self {
-        Self { screen, band_h }
+        Self {
+            screen,
+            band_h,
+            clear_color: None,
+        }
+    }
+
+    /// Returns a copy of this configuration that clears each band to `color`
+    /// before painting.
+    pub const fn with_clear_color(mut self, color: Rgb565) -> Self {
+        self.clear_color = Some(color);
+        self
     }
 
     /// The screen size.
@@ -186,18 +204,27 @@ where
             // Outgoing screen first, then the incoming one, then blend.
             {
                 let mut cx = PaintCx::new(&mut under[..], band, screen, band);
+                if let Some(color) = cfg.clear_color {
+                    cx.clear(color);
+                }
                 if !app.paint_under(&mut cx, now_us) {
-                    cx.fill_rect(band, BLACK);
+                    cx.clear(cfg.clear_color.unwrap_or(BLACK));
                 }
             }
             {
                 let mut cx = PaintCx::new(&mut out[..], band, screen, band);
+                if let Some(color) = cfg.clear_color {
+                    cx.clear(color);
+                }
                 app.paint(&mut cx, now_us);
             }
             blend_band(&mut out[..len], &under[..len], alpha);
         }
         _ => {
             let mut cx = PaintCx::new(&mut out[..], band, screen, band);
+            if let Some(color) = cfg.clear_color {
+                cx.clear(color);
+            }
             app.paint(&mut cx, now_us);
         }
     }
@@ -237,6 +264,9 @@ pub fn render_full<A: App + ?Sized>(app: &A, buf: &mut [u8], cfg: &RenderCfg, no
     let screen = cfg.screen_size();
     for band in cfg.screen.rows(cfg.band_h) {
         let mut cx = PaintCx::new_full(buf, cfg.screen.w as usize * 2, screen, band);
+        if let Some(color) = cfg.clear_color {
+            cx.clear(color);
+        }
         app.paint(&mut cx, now_us);
     }
 }

@@ -168,6 +168,19 @@ impl Rect {
         ))
     }
 
+    /// Whether the two rectangles overlap by at least one pixel.
+    ///
+    /// Rectangles that only touch along an edge or corner do not intersect,
+    /// matching [`Rect::intersect`].
+    pub fn intersects(self, other: Self) -> bool {
+        !self.is_empty()
+            && !other.is_empty()
+            && (self.x as i32) < other.right()
+            && (other.x as i32) < self.right()
+            && (self.y as i32) < other.bottom()
+            && (other.y as i32) < self.bottom()
+    }
+
     /// The smallest rectangle covering both inputs (empty inputs are ignored).
     pub fn union(self, other: Self) -> Self {
         if self.is_empty() {
@@ -293,6 +306,29 @@ mod tests {
         let b = Rect::new(10, 0, 5, 10);
         assert_eq!(a.intersect(b), None);
         assert_eq!(a.union(b), Rect::new(0, 0, 15, 10));
+    }
+
+    #[test]
+    fn intersects_matches_intersect() {
+        let a = Rect::new(0, 0, 10, 10);
+        assert!(a.intersects(Rect::new(5, 5, 10, 10)));
+        assert!(a.intersects(Rect::new(9, 9, 1, 1)));
+        assert!(a.intersects(a));
+        assert!(a.intersects(Rect::new(-5, -5, 8, 8)));
+        // Touching edges/corners and fully outside rectangles do not overlap.
+        assert!(!a.intersects(Rect::new(10, 0, 5, 10)));
+        assert!(!a.intersects(Rect::new(0, 10, 10, 5)));
+        assert!(!a.intersects(Rect::new(10, 10, 1, 1)));
+        assert!(!a.intersects(Rect::new(-5, 0, 5, 10)));
+        // Empty rectangles never intersect, even at the origin.
+        assert!(!a.intersects(Rect::EMPTY));
+        assert!(!Rect::EMPTY.intersects(a));
+        assert!(!Rect::EMPTY.intersects(Rect::EMPTY));
+        // Wide coordinates must not overflow the i16 fields.
+        let wide = Rect::new(30000, 30000, 4000, 4000);
+        let other = Rect::new(31000, 31000, 4000, 4000);
+        assert!(wide.intersects(other));
+        assert!(!wide.intersects(Rect::new(-32000, -32000, 1000, 1000)));
     }
 
     #[test]

@@ -10,9 +10,10 @@ use core::convert::Infallible;
 use embedded_graphics::Drawable;
 use embedded_graphics::draw_target::DrawTarget;
 use embedded_graphics::geometry::{OriginDimensions, Point as EgPoint, Size as EgSize};
-use embedded_graphics::mono_font::MonoTextStyle;
+use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::primitives::Rectangle;
+use embedded_graphics::text::renderer::TextRenderer;
 use embedded_graphics::text::{Baseline, Text, TextStyle as EgTextStyle};
 
 use crate::color::blend;
@@ -38,7 +39,50 @@ struct BandTarget<'a> {
     clip: Rect,
 }
 
-impl PaintCx<'_> {
+/// A borrowed `embedded-graphics` [`DrawTarget`] over a [`PaintCx`].
+///
+/// Created by [`PaintCx::draw_target`]. Pixels are written straight into the
+/// band buffer: there is no one-pixel-at-a-time detour through `fill_rect`.
+pub struct PaintTarget<'a, 'b> {
+    target: &'a mut BandTarget<'b>,
+}
+
+impl OriginDimensions for PaintTarget<'_, '_> {
+    fn size(&self) -> EgSize {
+        self.target.size()
+    }
+}
+
+impl DrawTarget for PaintTarget<'_, '_> {
+    type Color = Rgb565;
+    type Error = Infallible;
+
+    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+    where
+        I: IntoIterator<Item = embedded_graphics::Pixel<Rgb565>>,
+    {
+        self.target.draw_iter(pixels)
+    }
+
+    fn fill_solid(&mut self, area: &Rectangle, color: Self::Color) -> Result<(), Self::Error> {
+        self.target.fill_solid(area, color)
+    }
+
+    fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
+        self.target.clear(color)
+    }
+}
+
+impl core::fmt::Debug for PaintTarget<'_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PaintTarget")
+            .field("band", &self.target.band)
+            .field("clip", &self.target.clip)
+            .finish()
+    }
+}
+
+impl<'a> PaintCx<'a> {
     /// The band currently being painted, in screen coordinates.
     pub fn band(&self) -> Rect {
         self.target.band
@@ -47,6 +91,55 @@ impl PaintCx<'_> {
     /// The active clip rectangle, in screen coordinates.
     pub fn clip(&self) -> Rect {
         self.target.clip
+    }
+
+    /// Whether `rect` overlaps the active clip rectangle by at least one pixel.
+    ///
+    /// Callers that do expensive work before drawing can use this to skip it
+    /// cheaply; it is equivalent to `cx.clip().intersects(rect)`.
+    pub fn intersects(&self, rect: Rect) -> bool {
+        self.target.clip.intersects(rect)
+    }
+
+    /// Fills the active clip rectangle with `color`.
+    ///
+    /// Unlike `fill_rect(screen, color)`, this never paints outside the clip
+    /// set by [`PaintCx::with_clip`], and it only touches the current band.
+    pub fn clear(&mut self, color: Rgb565) {
+        self.target.fill_screen(self.target.clip, color);
+    }
+
+    /// Draws `text` with an arbitrary `embedded-graphics` monospaced font.
+    ///
+    /// The text is drawn with its top-left corner at `pos` and a top baseline,
+    /// exactly like [`PaintCx::text`], but without requiring one of the bundled
+    /// [`TextStyle`] fonts (for example `profont`'s 10/14/24 pt fonts). If the
+    /// text's bounding box does not overlap the active clip rectangle the call
+    /// returns before scanning any glyph bitmap.
+    pub fn draw_mono_text(&mut self, text: &str, pos: Point, font: &MonoFont<'_>, color: Rgb565) {
+        let renderer = MonoTextStyle::new(font, color);
+        let metrics = renderer.measure_string(text, pos.to_eg(), Baseline::Top);
+        if !self
+            .target
+            .clip
+            .intersects(Rect::from_eg(metrics.bounding_box))
+        {
+            return;
+        }
+        let style = EgTextStyle::with_baseline(Baseline::Top);
+        let _ = Text::with_text_style(text, pos.to_eg(), renderer, style).draw(&mut self.target);
+    }
+
+    /// Returns a borrowed `embedded-graphics` draw target over this band.
+    ///
+    /// Drawables render in screen coordinates and are clipped to the band and
+    /// the active clip rectangle, exactly like [`PaintCx::draw`]. This lets an
+    /// application reuse `embedded-graphics` widgets or text renderers without
+    /// implementing its own `DrawTarget` adapter.
+    pub fn draw_target(&mut self) -> PaintTarget<'_, 'a> {
+        PaintTarget {
+            target: &mut self.target,
+        }
     }
 
     /// Tightens the clip rectangle (never widens it).
@@ -371,6 +464,148 @@ impl core::fmt::Debug for PaintCx<'_> {
 /// Helper so callers do not need to import `embedded-graphics` geometry types.
 pub fn eg_point(x: i16, y: i16) -> EgPoint {
     EgPoint::new(x as i32, y as i32)
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use embedded_graphics::Drawable;
+    use embedded_graphics::mono_font::ascii::FONT_6X10;
+    use embedded_graphics::primitives::{Primitive, PrimitiveStyle};
+
+    use super::*;
+    use crate::band::read_px;
+    use crate::color::{BLACK, WHITE, YELLOW};
+
+    fn px(buf: &[u8], w: u16, x: u16, y: u16) -> Rgb565 {
+        read_px(buf, (y as usize * w as usize + x as usize) * 2)
+    }
+
+    #[test]
+    fn intersects_tracks_the_active_clip() {
+        let mut buf = [0u8; 8 * 4 * 2];
+        let mut cx = PaintCx::new(
+            &mut buf,
+            Rect::new(0, 0, 8, 4),
+            Size::new(8, 4),
+            Rect::new(0, 0, 8, 4),
+        );
+        assert!(cx.intersects(Rect::new(0, 0, 1, 1)));
+        assert!(cx.intersects(Rect::new(7, 3, 1, 1)));
+        assert!(!cx.intersects(Rect::new(8, 0, 1, 1)));
+        assert!(!cx.intersects(Rect::new(0, 4, 1, 1)));
+        assert!(!cx.intersects(Rect::EMPTY));
+        cx.with_clip(Rect::new(2, 1, 3, 2), |cx| {
+            assert!(cx.intersects(Rect::new(2, 1, 1, 1)));
+            assert!(cx.intersects(Rect::new(4, 2, 10, 10)));
+            assert!(!cx.intersects(Rect::new(0, 0, 2, 1)));
+            assert!(!cx.intersects(Rect::new(5, 1, 1, 1)));
+        });
+        assert!(cx.intersects(Rect::new(0, 0, 1, 1)));
+    }
+
+    #[test]
+    fn clear_fills_only_the_active_clip() {
+        let mut buf = [0u8; 8 * 4 * 2];
+        let mut cx = PaintCx::new(
+            &mut buf,
+            Rect::new(0, 0, 8, 4),
+            Size::new(8, 4),
+            Rect::new(0, 0, 8, 4),
+        );
+        cx.set_clip(Rect::new(2, 1, 3, 2));
+        cx.clear(WHITE);
+        for y in 0..4 {
+            for x in 0..8 {
+                let want = if (2..5).contains(&x) && (1..3).contains(&y) {
+                    WHITE
+                } else {
+                    BLACK
+                };
+                assert_eq!(px(&buf, 8, x, y), want, "pixel ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn clear_on_an_empty_clip_is_a_no_op() {
+        let mut buf = [0u8; 8 * 4 * 2];
+        let mut cx = PaintCx::new(
+            &mut buf,
+            Rect::new(0, 0, 8, 4),
+            Size::new(8, 4),
+            Rect::new(0, 0, 8, 4),
+        );
+        cx.set_clip(Rect::new(100, 100, 4, 4));
+        cx.clear(WHITE);
+        assert!(buf.iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn draw_target_writes_through_the_band_clip() {
+        let mut buf = [0u8; 8 * 4 * 2];
+        let mut cx = PaintCx::new(
+            &mut buf,
+            Rect::new(0, 0, 8, 4),
+            Size::new(8, 4),
+            Rect::new(0, 0, 8, 4),
+        );
+        cx.set_clip(Rect::new(1, 1, 4, 2));
+        {
+            let mut target = cx.draw_target();
+            assert_eq!(target.size(), EgSize::new(8, 4));
+            let area = Rectangle::new(EgPoint::new(0, 0), EgSize::new(8, 4));
+            area.into_styled(PrimitiveStyle::with_fill(YELLOW))
+                .draw(&mut target)
+                .unwrap();
+        }
+        for y in 0..4 {
+            for x in 0..8 {
+                let inside = (1..5).contains(&x) && (1..3).contains(&y);
+                let want = if inside { YELLOW } else { BLACK };
+                assert_eq!(px(&buf, 8, x, y), want, "pixel ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn draw_mono_text_matches_the_bundled_font_path() {
+        let mut expected = [0u8; 64 * 16 * 2];
+        let mut actual = [0u8; 64 * 16 * 2];
+        let band = Rect::new(0, 0, 64, 16);
+        let screen = Size::new(64, 16);
+
+        {
+            let mut cx = PaintCx::new(&mut expected, band, screen, band);
+            cx.text("Hi 10", Point::new(2, 1), TextStyle::Small, WHITE);
+        }
+        {
+            let mut cx = PaintCx::new(&mut actual, band, screen, band);
+            cx.draw_mono_text("Hi 10", Point::new(2, 1), &FONT_6X10, WHITE);
+        }
+        assert_eq!(expected, actual);
+        assert!(actual.iter().any(|b| *b != 0));
+    }
+
+    #[test]
+    fn draw_mono_text_outside_the_clip_touches_nothing() {
+        let mut buf = [0u8; 8 * 8 * 2];
+        let mut cx = PaintCx::new(
+            &mut buf,
+            Rect::new(0, 0, 8, 8),
+            Size::new(8, 8),
+            Rect::new(0, 0, 8, 8),
+        );
+        // Fully outside the band.
+        cx.draw_mono_text("offscreen", Point::new(40, 40), &FONT_6X10, WHITE);
+        // Partly overlapping: only the visible part is drawn, clipped by the band.
+        cx.draw_mono_text("ABCDEF", Point::new(4, 1), &FONT_6X10, WHITE);
+        for y in 0..8 {
+            for x in 0..4 {
+                assert_eq!(px(&buf, 8, x, y), BLACK, "pixel ({x},{y})");
+            }
+        }
+        assert!((4..8).any(|x| (0..8).any(|y| px(&buf, 8, x, y) == WHITE)));
+    }
 }
 
 #[cfg(test)]

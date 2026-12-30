@@ -74,7 +74,7 @@ pub use focus::Focus;
 pub use geom::{Point, Rect, Size};
 pub use input::{DebounceConfig, Debouncer, Edge, EncoderDecoder};
 pub use nav::{NavAction, Router, Transition, TransitionKind, TransitionPhase, Trigger};
-pub use paint::PaintCx;
+pub use paint::{PaintCx, PaintTarget};
 pub use text::{
     FORMAT_BUF, TextStyle, format_ms_x10, format_percent, format_u16, format_x10, measure,
 };
